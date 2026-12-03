@@ -4,6 +4,11 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
     function admin() { return signedIn() && request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', '') == 'docentesfundetec@gmail.com'; }
     function txt(v, lo, hi) { return v is string && v.size() >= lo && v.size() <= hi; }
+    function validEligible(v) {
+      return v == ['AUXILIAR ADMINISTRATIVO','AUXILIAR ADMINISTRATIVO CONTABLE']
+        || v == ['PRIMERA INFANCIA','PEDAGOGÍA'] || v == ['SERVICIOS FARMACÉUTICOS','MERCADOTECNIA']
+        || v == ['TRABAJO SOCIAL','DERECHOS HUMANOS'] || v == ['VALIDACIÓN DE BACHILLERATO'];
+    }
     function validFinal(f, eligible) {
       return f.keys().hasAll(['name','documentType','documentNumber','phone','titles','mode','department','city','neighborhood','address','reference','recipient','recipientPhone','office','lodging'])
         && f.keys().hasOnly(['name','documentType','documentNumber','phone','titles','mode','department','city','neighborhood','address','reference','recipient','recipientPhone','office','lodging'])
@@ -31,7 +36,27 @@ service cloud.firestore {
       // Ninguna consulta por cédula ni listado se permite al estudiante.
       allow get: if signedIn() && id.size() == 64;
       allow list: if admin();
-      allow create, delete: if false;
+      allow delete: if false;
+      allow create: if admin() && id.size() == 64
+        && request.resource.data.keys().hasOnly(['document','eligible','final','original','status','version','reviewRequired','flags','confirmedAt','updatedAt','updatedBy','createdAt','createdBy','source','requestId','creationReason'])
+        && validEligible(request.resource.data.eligible)
+        && validFinal(request.resource.data.final,request.resource.data.eligible)
+        && request.resource.data.document == request.resource.data.final.documentNumber
+        && request.resource.data.original is list && request.resource.data.original.size() == 1
+        && request.resource.data.status == 'pending' && request.resource.data.version == 0
+        && request.resource.data.reviewRequired == false && request.resource.data.flags == []
+        && request.resource.data.confirmedAt == null && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.updatedBy == request.auth.uid && txt(request.resource.data.creationReason,5,500)
+        && !exists(/databases/$(database)/documents/documentIndex/$(request.resource.data.document))
+        && getAfter(/databases/$(database)/documents/documentIndex/$(request.resource.data.document)).data.recordId == id
+        && getAfter(/databases/$(database)/documents/records/$(id)/audit/0).data.after == request.resource.data.final
+        && ((request.resource.data.source == 'manual' && request.resource.data.requestId == '' && request.resource.data.original[0].final == request.resource.data.final)
+          || (request.resource.data.source == 'enrollment'
+            && get(/databases/$(database)/documents/enrollments/$(request.resource.data.requestId)).data.status == 'pending'
+            && get(/databases/$(database)/documents/enrollments/$(request.resource.data.requestId)).data.final == request.resource.data.original[0].final
+            && getAfter(/databases/$(database)/documents/enrollments/$(request.resource.data.requestId)).data.status == 'accepted'
+            && getAfter(/databases/$(database)/documents/enrollments/$(request.resource.data.requestId)).data.recordId == id));
       allow update: if signedIn()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['final','status','confirmedAt','updatedAt','updatedBy','version','eligible','flags','reviewRequired'])
         && request.resource.data.version == resource.data.version + 1
@@ -41,7 +66,9 @@ service cloud.firestore {
         && validFinal(request.resource.data.final, request.resource.data.eligible)
         && auditExists(id)
         && (
-          (admin() && request.resource.data.status == resource.data.status && request.resource.data.confirmedAt == resource.data.confirmedAt)
+          (admin() && request.resource.data.status == resource.data.status && request.resource.data.confirmedAt == resource.data.confirmedAt
+            && (request.resource.data.final.documentNumber == resource.data.final.documentNumber
+              || getAfter(/databases/$(database)/documents/documentIndex/$(request.resource.data.final.documentNumber)).data.recordId == id))
           || (!admin() && resource.data.status == 'pending' && resource.data.reviewRequired == false
             && request.resource.data.status == 'confirmed' && request.resource.data.confirmedAt == request.time
             && request.resource.data.eligible == resource.data.eligible
@@ -55,14 +82,45 @@ service cloud.firestore {
         allow create: if signedIn()
           && request.resource.data.keys().hasOnly(['version','at','actor','role','reason','before','after','consent'])
           && request.resource.data.version is int && version == string(request.resource.data.version)
-          && request.resource.data.version == get(/databases/$(database)/documents/records/$(id)).data.version + 1
           && getAfter(/databases/$(database)/documents/records/$(id)).data.version == request.resource.data.version
           && request.resource.data.at == request.time && request.resource.data.actor == request.auth.uid
-          && request.resource.data.before == get(/databases/$(database)/documents/records/$(id)).data.final
           && request.resource.data.after == getAfter(/databases/$(database)/documents/records/$(id)).data.final
+          && ((!exists(/databases/$(database)/documents/records/$(id)) && admin()
+              && request.resource.data.version == 0 && request.resource.data.before == null
+              && request.resource.data.reason == getAfter(/databases/$(database)/documents/records/$(id)).data.creationReason)
+            || (exists(/databases/$(database)/documents/records/$(id))
+              && request.resource.data.version == get(/databases/$(database)/documents/records/$(id)).data.version + 1
+              && request.resource.data.before == get(/databases/$(database)/documents/records/$(id)).data.final))
           && ((admin() && request.resource.data.role == 'admin' && txt(request.resource.data.reason,5,500) && request.resource.data.consent == false)
             || (!admin() && request.resource.data.role == 'student' && request.resource.data.reason == 'Confirmación del estudiante' && request.resource.data.consent == true));
       }
+    }
+    match /documentIndex/{number} {
+      allow get: if admin();
+      allow list, update, delete: if false;
+      allow create: if admin() && number.matches('^[0-9]{5,15}$')
+        && request.resource.data.keys().hasOnly(['recordId','createdAt'])
+        && request.resource.data.createdAt == request.time
+        && (getAfter(/databases/$(database)/documents/records/$(request.resource.data.recordId)).data.document == number
+          || getAfter(/databases/$(database)/documents/records/$(request.resource.data.recordId)).data.final.documentNumber == number);
+    }
+    match /enrollments/{id} {
+      allow read: if admin();
+      allow delete: if false;
+      allow create: if signedIn() && id == request.auth.uid
+        && request.resource.data.keys().hasOnly(['final','eligible','status','submittedAt','submittedBy','consent'])
+        && validEligible(request.resource.data.eligible) && validFinal(request.resource.data.final,request.resource.data.eligible)
+        && request.resource.data.status == 'pending' && request.resource.data.submittedAt == request.time
+        && request.resource.data.submittedBy == request.auth.uid && request.resource.data.consent == true;
+      allow update: if admin() && resource.data.status == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','recordId','reviewedAt','reviewedBy','reason'])
+        && request.resource.data.reviewedAt == request.time && request.resource.data.reviewedBy == request.auth.uid
+        && txt(request.resource.data.reason,5,500)
+        && ((request.resource.data.status == 'closed' && request.resource.data.recordId == '')
+          || (request.resource.data.status == 'accepted'
+            && !exists(/databases/$(database)/documents/records/$(request.resource.data.recordId))
+            && getAfter(/databases/$(database)/documents/records/$(request.resource.data.recordId)).data.requestId == id
+            && getAfter(/databases/$(database)/documents/records/$(request.resource.data.recordId)).data.original[0].final == resource.data.final));
     }
     match /{document=**} { allow read, write: if false; }
   }

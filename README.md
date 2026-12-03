@@ -36,4 +36,8 @@ Para cambios en reglas: `npx firebase deploy --only firestore:rules --project du
 
 ## Operación
 
+En el panel, **Inscribir estudiantes** permite copiar un enlace público de inscripción (`#inscripcion`) y **Agregar estudiante manualmente**. Las solicitudes públicas se guardan de forma privada y se revisan antes de incorporarlas al listado. El administrador puede ajustar los datos al revisar; se conservan la solicitud original, la fecha y el motivo. Cerrar una solicitud no elimina su fuente. Incorporar o agregar un estudiante lo deja pendiente de confirmación: el estudiante debe consultar y confirmar después.
+
+Las altas administrativas crean el registro, un índice privado de documento y la auditoría inicial en una transacción. El índice impide duplicados incluso ante altas simultáneas. El formulario público no permite listar ni consultar solicitudes, sobrescribir una solicitud ya enviada desde la misma sesión, modificar registros oficiales ni marcar estudiantes como confirmados. El acceso administrativo exige escribir el correo manualmente.
+
 El administrador debe resolver el caso de programa en conflicto antes de que ese estudiante confirme. La confirmación del estudiante no acredita pago ni paz y salvo. La fuente no fija fecha de cierre de esta herramienta; por ello no se impuso un vencimiento inventado. Firebase usa el plan Spark, sin habilitar facturación; cuotas y disponibilidad de Firebase/GitHub aplican.

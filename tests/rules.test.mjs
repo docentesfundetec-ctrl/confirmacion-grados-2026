@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import {initializeTestEnvironment,assertFails,assertSucceeds} from '@firebase/rules-unit-testing';
 import {doc,setDoc,getDoc,getDocs,collection,writeBatch,serverTimestamp,updateDoc} from 'firebase/firestore';
 import {fixture} from './fixtures.mjs';
+import {makeRecord} from '../src/enrollment-domain.js';
 let env;
 const id='a'.repeat(64), projectId='demo-grados';
 const student=()=>env.authenticatedContext('student').firestore();
@@ -14,6 +15,7 @@ beforeEach(async()=>{await env.clearFirestore();await env.withSecurityRulesDisab
 function batchSave(db,final=fixture().final,{isAdmin=false,current=fixture(),patch={},eventPatch={},reason='Corrección verificada'}={}){
   const ref=doc(db,'records',id),batch=writeBatch(db),uid=isAdmin?'admin':'student';
   batch.update(ref,{final,version:current.version+1,updatedAt:serverTimestamp(),updatedBy:uid,...(isAdmin?{}:{status:'confirmed',confirmedAt:serverTimestamp()}),...patch});
+  if(isAdmin&&final.documentNumber!==current.final.documentNumber)batch.set(doc(db,'documentIndex',final.documentNumber),{recordId:id,createdAt:serverTimestamp()});
   batch.set(doc(ref,'audit',String(current.version+1)),{version:current.version+1,at:serverTimestamp(),actor:uid,role:isAdmin?'admin':'student',reason:isAdmin?reason:'Confirmación del estudiante',before:current.final,after:final,consent:!isAdmin,...eventPatch});return batch.commit();
 }
 test('sin autenticación no hay lectura; estudiante no puede listar',async()=>{await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(),'records',id)));await assertSucceeds(getDoc(doc(student(),'records',id)));await assertFails(getDocs(collection(student(),'records')));});
@@ -31,3 +33,20 @@ test('auditoría no admite sobrescrituras ni cambios sin motivo',async()=>{await
 test('no se puede falsificar aceptación ni marca temporal',async()=>{await assertFails(batchSave(student(),fixture().final,{eventPatch:{consent:false}}));await assertFails(batchSave(student(),fixture().final,{patch:{confirmedAt:null}}));});
 test('no permite crear registros desde el navegador',async()=>{await assertFails(setDoc(doc(admin(),'records','b'.repeat(64)),fixture()));await assertFails(setDoc(doc(student(),'records','b'.repeat(64)),fixture()));});
 test('sólo administración corrige el documento final con trazabilidad',async()=>{const final={...fixture().final,documentNumber:'999990002'};await assertFails(batchSave(student(),final));await assertSucceeds(batchSave(admin(),final,{isAdmin:true}));const saved=(await getDoc(doc(admin(),'records',id))).data();assert.equal(saved.final.documentNumber,'999990002');assert.equal(saved.document,'999990001');});
+const applicant=()=>env.authenticatedContext('applicant').firestore();
+function requestData(){return {final:{...fixture().final,documentNumber:'999990002'},eligible:fixture().eligible,status:'pending',submittedAt:serverTimestamp(),submittedBy:'applicant',consent:true};}
+function registrationBatch(db,{newId='b'.repeat(64),requestId='',final=requestData().final}={}){
+  const data=makeRecord(final,fixture().eligible,{uid:'admin',at:serverTimestamp(),reason:'Inscripción revisada',requestId,originalFinal:requestId?requestData().final:final});
+  const batch=writeBatch(db),ref=doc(db,'records',newId);
+  batch.set(ref,data);batch.set(doc(db,'documentIndex',final.documentNumber),{recordId:newId,createdAt:serverTimestamp()});
+  batch.set(doc(ref,'audit','0'),{version:0,at:serverTimestamp(),actor:'admin',role:'admin',reason:'Inscripción revisada',before:null,after:final,consent:false});
+  if(requestId)batch.update(doc(db,'enrollments',requestId),{status:'accepted',recordId:newId,reviewedAt:serverTimestamp(),reviewedBy:'admin',reason:'Inscripción revisada'});
+  return batch.commit();
+}
+test('formulario recibe solicitud sin permitir lectura ni listado público',async()=>{await assertSucceeds(setDoc(doc(applicant(),'enrollments','applicant'),requestData()));await assertFails(getDoc(doc(applicant(),'enrollments','applicant')));await assertFails(getDocs(collection(applicant(),'enrollments')));await assertSucceeds(getDocs(collection(admin(),'enrollments')));await assertFails(setDoc(doc(applicant(),'enrollments','applicant'),requestData()));});
+test('solicitud exige autor correcto, consentimiento, programa y entrega válidos',async()=>{await assertFails(setDoc(doc(applicant(),'enrollments','someone-else'),requestData()));for(const data of [{...requestData(),consent:false},{...requestData(),final:{...requestData().final,mode:'delivery'}},{...requestData(),eligible:['CARRERA INVENTADA']}])await assertFails(setDoc(doc(applicant(),'enrollments','applicant'),data));});
+test('alta manual sólo administrativa, atómica y pendiente de confirmación',async()=>{await assertFails(registrationBatch(student()));await assertSucceeds(registrationBatch(admin()));const saved=(await getDoc(doc(admin(),'records','b'.repeat(64)))).data();assert.equal(saved.status,'pending');assert.equal(saved.confirmedAt,null);assert.equal(saved.version,0);assert.equal((await getDoc(doc(admin(),'records','b'.repeat(64),'audit','0'))).data().reason,'Inscripción revisada');await assertFails(updateDoc(doc(admin(),'records','b'.repeat(64),'audit','0'),{reason:'Reescribir'}));});
+test('altas simultáneas del mismo documento no generan duplicados',async()=>{const results=await Promise.allSettled([registrationBatch(admin()),registrationBatch(admin(),{newId:'c'.repeat(64)})]);assert.equal(results.filter(r=>r.status==='fulfilled').length,1);});
+test('un índice existente evita duplicar documentos incluso con otro teléfono',async()=>{await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),'documentIndex','999990002'),{recordId:id,createdAt:new Date()}));await assertFails(registrationBatch(admin()));});
+test('aprobar solicitud preserva fuente y crea registro en una sola operación',async()=>{await setDoc(doc(applicant(),'enrollments','applicant'),requestData());await assertSucceeds(registrationBatch(admin(),{requestId:'applicant',final:{...requestData().final,name:'NOMBRE REVISADO SINTETICO'}}));const record=(await getDoc(doc(admin(),'records','b'.repeat(64)))).data();assert.equal(record.original[0].final.name,fixture().final.name);assert.equal(record.final.name,'NOMBRE REVISADO SINTETICO');assert.equal((await getDoc(doc(admin(),'enrollments','applicant'))).data().status,'accepted');});
+test('no se puede aceptar sin crear registro ni alterar la solicitud original',async()=>{await setDoc(doc(applicant(),'enrollments','applicant'),requestData());const ref=doc(admin(),'enrollments','applicant');await assertFails(updateDoc(ref,{status:'accepted',recordId:id,reviewedAt:serverTimestamp(),reviewedBy:'admin',reason:'Ya existe registro'}));await assertFails(updateDoc(ref,{final:{...requestData().final,name:'OTRO NOMBRE'}}));await assertSucceeds(updateDoc(ref,{status:'closed',recordId:'',reviewedAt:serverTimestamp(),reviewedBy:'admin',reason:'Duplicada: revisar registro existente'}));assert.equal((await getDoc(ref)).data().final.name,fixture().final.name);});

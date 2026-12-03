@@ -24,9 +24,14 @@ export async function save(record,final,{admin=false,reason='',eligible=record.e
     if(current.version!==record.version)throw new Error('El registro cambió mientras lo revisabas. Vuelve a consultarlo antes de guardar.');
     if(!admin&&current.status==='confirmed')throw new Error('Este registro ya fue confirmado. Solicita las correcciones a la administración.');
     if(!admin&&current.reviewRequired)throw new Error('La administración debe revisar una inconsistencia antes de tu confirmación.');
+    const changedDocument=admin&&final.documentNumber!==current.final.documentNumber;
+    const guard=changedDocument?doc(db,'documentIndex',final.documentNumber):null;
+    const guardSnap=guard?await tx.get(guard):null;
+    if(guardSnap?.exists()&&guardSnap.data().recordId!==record.id)throw new Error('Ese número de documento pertenece a otro registro.');
     const version=current.version+1;
     const changes={final,version,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid,...(admin?{eligible,reviewRequired}:{status:'confirmed',confirmedAt:serverTimestamp()})};
     tx.update(ref,changes);
+    if(guard&&!guardSnap.exists())tx.set(guard,{recordId:record.id,createdAt:serverTimestamp()});
     tx.set(doc(ref,'audit',String(version)),{version,at:serverTimestamp(),actor:auth.currentUser.uid,role:admin?'admin':'student',reason:admin?reason.trim():'Confirmación del estudiante',before:current.final,after:final,consent:!admin});
   });
 }
