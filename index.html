@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#163d39" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Confirmación de grados · Dunamis</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Crect width='80' height='80' rx='20' fill='%23163d39'/%3E%3Cpath d='M12 30L40 17l28 13-28 13zM23 40v17q17 13 34 0V40' fill='%23e9d5a9'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <header class="topbar"><a class="brand" href="#"><span class="brand-icon" aria-hidden="true">D</span><span>DUNAMIS<small>Secretaría académica</small></span></a><a id="admin-link" href="#admin">Acceso administrativo <span aria-hidden="true">↗</span></a></header>
+    <main id="app"></main>
+    <footer><span>Grados 2026 · Confirmación de información</span><span>Tu información se usa para organizar tu grado y diploma.</span></footer>
+    <dialog id="accept-dialog" aria-labelledby="accept-title"><div class="dialog-icon" aria-hidden="true">✓</div><h2 id="accept-title">¿Confirmas tu información?</h2><p>Los datos revisados se usarán para tu diploma y la organización de tu grado.</p><p class="notice">Sólo puedes confirmar una vez. Después, cualquier corrección deberá solicitarse a la administración.</p><label class="consent"><input type="checkbox" id="accept-check"> Revisé mi nombre, mis títulos, la modalidad y los datos de entrega, cuando aplican. Acepto confirmar.</label><div class="actions"><button type="button" class="secondary" id="cancel-accept">Volver a revisar</button><button type="button" id="confirm-accept" disabled>Confirmar definitivamente</button></div><p id="dialog-error" role="alert"></p></dialog>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

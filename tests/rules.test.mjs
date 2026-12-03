@@ -1,0 +1,33 @@
+import {test,before,after,beforeEach} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import {initializeTestEnvironment,assertFails,assertSucceeds} from '@firebase/rules-unit-testing';
+import {doc,setDoc,getDoc,getDocs,collection,writeBatch,serverTimestamp,updateDoc} from 'firebase/firestore';
+import {fixture} from './fixtures.mjs';
+let env;
+const id='a'.repeat(64), projectId='demo-grados';
+const student=()=>env.authenticatedContext('student').firestore();
+const admin=()=>env.authenticatedContext('admin',{email:'docentesfundetec@gmail.com',email_verified:true}).firestore();
+before(async()=>{env=await initializeTestEnvironment({projectId,firestore:{host:'127.0.0.1',port:8080,rules:await fs.readFile('firestore.rules','utf8')}});});
+after(async()=>{await env?.cleanup();});
+beforeEach(async()=>{await env.clearFirestore();await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),'records',id),fixture()));});
+function batchSave(db,final=fixture().final,{isAdmin=false,current=fixture(),patch={},eventPatch={},reason='Corrección verificada'}={}){
+  const ref=doc(db,'records',id),batch=writeBatch(db),uid=isAdmin?'admin':'student';
+  batch.update(ref,{final,version:current.version+1,updatedAt:serverTimestamp(),updatedBy:uid,...(isAdmin?{}:{status:'confirmed',confirmedAt:serverTimestamp()}),...patch});
+  batch.set(doc(ref,'audit',String(current.version+1)),{version:current.version+1,at:serverTimestamp(),actor:uid,role:isAdmin?'admin':'student',reason:isAdmin?reason:'Confirmación del estudiante',before:current.final,after:final,consent:!isAdmin,...eventPatch});return batch.commit();
+}
+test('sin autenticación no hay lectura; estudiante no puede listar',async()=>{await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(),'records',id)));await assertSucceeds(getDoc(doc(student(),'records',id)));await assertFails(getDocs(collection(student(),'records')));});
+test('correo distinto o sin verificar no obtiene listado de administrador',async()=>{for(const token of [{email:'otro@example.com',email_verified:true},{email:'docentesfundetec@gmail.com',email_verified:false}])await assertFails(getDocs(collection(env.authenticatedContext('other',token).firestore(),'records')));await assertSucceeds(getDocs(collection(admin(),'records')));});
+test('escritura directa sin auditoría es rechazada',async()=>{await assertFails(updateDoc(doc(student(),'records',id),{final:fixture().final,status:'confirmed',confirmedAt:serverTimestamp(),version:1,updatedAt:serverTimestamp(),updatedBy:'student'}));});
+test('confirmación atómica correcta; segundo intento rechazado',async()=>{const db=student();await assertSucceeds(batchSave(db));const current=(await getDoc(doc(db,'records',id))).data();assert.equal(current.status,'confirmed');assert.equal(current.version,1);assert.ok(current.confirmedAt);await assertFails(batchSave(db,current.final,{current}));});
+test('dos solicitudes simultáneas sólo permiten una confirmación',async()=>{const results=await Promise.allSettled([batchSave(student()),batchSave(student())]);assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal((await getDoc(doc(student(),'records',id))).data().version,1);});
+test('carrera ajena, títulos duplicados o vacío son rechazados',async()=>{for(const titles of [['PEDAGOGÍA'],['TRABAJO SOCIAL','TRABAJO SOCIAL'],[]])await assertFails(batchSave(student(),{...fixture().final,titles}));});
+test('envío incompleto y retiro sin oficina son rechazados por backend',async()=>{for(const mode of ['delivery','office'])await assertFails(batchSave(student(),{...fixture().final,mode}));});
+test('envío completo se puede confirmar y queda bloqueado',async()=>{await assertSucceeds(batchSave(student(),{...fixture().final,mode:'delivery',department:'Bolívar',city:'Cartagena',neighborhood:'Centro',address:'Calle 1 # 2-3',reference:'Puerta azul',recipient:'PERSONA DE PRUEBA',recipientPhone:'3000000001'}));});
+test('estudiante no puede modificar elegibilidad, documento ni originales',async()=>{for(const patch of [{eligible:['PEDAGOGÍA']},{document:'88888'},{original:[]}])await assertFails(batchSave(student(),fixture().final,{patch}));});
+test('caso con conflicto requiere resolución administrativa',async()=>{await env.withSecurityRulesDisabled(ctx=>updateDoc(doc(ctx.firestore(),'records',id),{reviewRequired:true}));await assertFails(batchSave(student()));await assertFails(batchSave(student(),fixture().final,{patch:{reviewRequired:false}}));await assertSucceeds(batchSave(admin(),fixture().final,{isAdmin:true,patch:{reviewRequired:false}}));});
+test('administrador corrige después de confirmar conservando fuente y confirmación',async()=>{await batchSave(student());const current=(await getDoc(doc(admin(),'records',id))).data();await assertSucceeds(batchSave(admin(),{...current.final,name:'NOMBRE CORREGIDO DE PRUEBA'},{isAdmin:true,current}));const after=(await getDoc(doc(admin(),'records',id))).data();assert.deepEqual(after.original,current.original);assert.deepEqual(after.confirmedAt,current.confirmedAt);assert.equal(after.version,2);});
+test('auditoría no admite sobrescrituras ni cambios sin motivo',async()=>{await assertFails(batchSave(admin(),fixture().final,{isAdmin:true,reason:''}));await batchSave(student());await assertFails(updateDoc(doc(admin(),'records',id,'audit','1'),{reason:'Reescritura'}));await assertFails(getDocs(collection(student(),'records',id,'audit')));});
+test('no se puede falsificar aceptación ni marca temporal',async()=>{await assertFails(batchSave(student(),fixture().final,{eventPatch:{consent:false}}));await assertFails(batchSave(student(),fixture().final,{patch:{confirmedAt:null}}));});
+test('no permite crear registros desde el navegador',async()=>{await assertFails(setDoc(doc(admin(),'records','b'.repeat(64)),fixture()));await assertFails(setDoc(doc(student(),'records','b'.repeat(64)),fixture()));});
+test('sólo administración corrige el documento final con trazabilidad',async()=>{const final={...fixture().final,documentNumber:'999990002'};await assertFails(batchSave(student(),final));await assertSucceeds(batchSave(admin(),final,{isAdmin:true}));const saved=(await getDoc(doc(admin(),'records',id))).data();assert.equal(saved.final.documentNumber,'999990002');assert.equal(saved.document,'999990001');});

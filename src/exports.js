@@ -1,0 +1,29 @@
+import {MODES} from './domain.js';
+const when=t=>t?.toDate?t.toDate().toLocaleString('es-CO',{timeZone:'America/Bogota'}):'';
+const stamp=()=>new Date().toISOString().slice(0,10);
+const safe=v=>typeof v==='string'?v.replace(/^[=+@-]/,"'$&"):v;
+const fields=[['name','Nombre completo'],['documentNumber','Documento final'],['documentType','Tipo de documento'],['phone','Teléfono'],['titles','Títulos'],['mode','Modalidad'],['recipient','Destinatario'],['recipientPhone','Teléfono de entrega'],['department','Departamento'],['city','Municipio'],['neighborhood','Barrio'],['address','Dirección'],['reference','Referencia'],['office','Oficina'],['lodging','Hospedaje']];
+const values=f=>fields.map(([k])=>safe(k==='titles'?f[k].join(' / '):k==='mode'?MODES[f[k]]?.name||f[k]:f[k]||''));
+export function diplomaRows(records){return records.filter(r=>r.status==='confirmed').flatMap(r=>r.final.titles.map(title=>({name:r.final.name,type:r.final.documentType,document:r.final.documentNumber,title,mode:MODES[r.final.mode].name,confirmed:when(r.confirmedAt)}))).sort((a,b)=>a.title.localeCompare(b.title,'es')||a.name.localeCompare(b.name,'es'));}
+export async function buildExcel(records,history){
+  const {default:ExcelJS}=await import('exceljs');const wb=new ExcelJS.Workbook();wb.creator='Secretaría académica · Dunamis';wb.created=new Date();
+  function sheet(name,headers,rows,widths=[]){const ws=wb.addWorksheet(name,{views:[{state:'frozen',ySplit:4}],pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0}});ws.getCell('B2').value=name;ws.getCell('B2').font={name:'Arial',size:14,bold:true,color:{argb:'FF163D39'}};ws.getCell('B3').value=`Grados 2026 · Corte ${new Date().toLocaleString('es-CO',{timeZone:'America/Bogota'})}`;const hr=ws.getRow(4);hr.values=['',...headers];hr.height=30;hr.eachCell((c,i)=>{if(i>1){c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFEDF1E9'}};c.font={name:'Arial',size:10,bold:true};c.alignment={vertical:'middle',wrapText:true};}});for(const row of rows){const r=ws.addRow(['',...row.map(safe)]);r.height=30;r.eachCell(c=>{c.font={name:'Arial',size:10};c.alignment={vertical:'middle',wrapText:true};});}ws.getColumn(1).width=2;headers.forEach((_,i)=>ws.getColumn(i+2).width=widths[i]||25);ws.autoFilter={from:{row:4,column:2},to:{row:Math.max(4,ws.rowCount),column:headers.length+1}};return ws;}
+  sheet('Registros finales',['Documento de consulta original','Estado','Confirmado (Bogotá)','Versión','Revisión pendiente',...fields.map(f=>f[1]),'Número de inscripciones','Observaciones'],records.map(r=>[r.document,r.status==='confirmed'?'CONFIRMADO':'PENDIENTE',when(r.confirmedAt),r.version,r.reviewRequired?'SÍ':'NO',...values(r.final),r.original.length,r.flags.join('; ')]));
+  const diplomas=diplomaRows(records);
+  sheet('Emisión de diplomas',['Nombre completo','Tipo documento','Documento','Título','Modalidad','Confirmado (Bogotá)'],diplomas.map(r=>[r.name,r.type,r.document,r.title,r.mode,r.confirmed]),[38,22,22,50,40,28]);
+  sheet('Inscripciones originales',['Documento','Hoja fuente','Fila fuente','Fecha inscripción','Programa en fuente',...fields.map(f=>f[1]),'Valores originales por columna'],records.flatMap(r=>r.original.map(s=>[r.document,s.sheet,s.row,s.timestamp,s.group,...values(s.final),JSON.stringify(s.raw)])));
+  const events=(await Promise.all(records.map(async r=>(await history(r.id)).map(h=>[r.document,h.version,when(h.at),h.role,h.actor,h.reason,h.consent?'SÍ':'NO',JSON.stringify(h.before),JSON.stringify(h.after)])))).flat();
+  sheet('Trazabilidad',['Documento','Versión','Fecha (Bogotá)','Rol','Usuario interno','Motivo','Aceptación estudiante','Antes','Después'],events);
+  return await wb.xlsx.writeBuffer();
+}
+export async function buildPDF(records){
+  const rows=diplomaRows(records);if(!rows.length)throw new Error('No hay estudiantes confirmados en el filtro actual. El PDF para emisión sólo incluye confirmados.');
+  const {jsPDF}=await import('jspdf'),{autoTable}=await import('jspdf-autotable');
+  const pdf=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
+  pdf.setFont('helvetica','bold');pdf.setFontSize(17);pdf.setTextColor(22,61,57);pdf.text('DUNAMIS · Relación para emisión de diplomas',14,17);
+  pdf.setFont('helvetica','normal');pdf.setFontSize(9);pdf.setTextColor(90);pdf.text(`Grados 2026 | Confirmados: ${records.filter(r=>r.status==='confirmed').length} estudiantes | ${rows.length} títulos | Corte: ${new Date().toLocaleString('es-CO',{timeZone:'America/Bogota'})}`,14,24);
+  autoTable(pdf,{startY:30,head:[['Nombre completo','Tipo documento','Documento','Título a emitir','Modalidad']],body:rows.map(r=>[r.name,r.type,r.document,r.title,r.mode]),styles:{font:'helvetica',fontSize:8,cellPadding:3,overflow:'linebreak'},headStyles:{fillColor:[22,61,57],textColor:255},alternateRowStyles:{fillColor:[245,247,240]},columnStyles:{0:{cellWidth:59},1:{cellWidth:29},2:{cellWidth:29},3:{cellWidth:86},4:{cellWidth:66}},margin:{left:14,right:14,bottom:16},didDrawPage:()=>{pdf.setFontSize(8);pdf.setTextColor(110);pdf.text('Uso administrativo reservado · Sólo registros confirmados. Cada fila corresponde a un diploma.',14,202);pdf.text(`Página ${pdf.getNumberOfPages()}`,270,202);}});
+  return pdf.output('arraybuffer');
+}
+function download(bytes,type,name){const url=URL.createObjectURL(new Blob([bytes],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}
+export async function exportRecords(kind,records,history){if(!records.length)throw new Error('No hay registros para exportar.');if(kind==='xlsx')download(await buildExcel(records,history),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',`grados-${stamp()}.xlsx`);else download(await buildPDF(records),'application/pdf',`diplomas-confirmados-${stamp()}.pdf`);}

@@ -1,0 +1,8 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {validate,recordKey,escapeHTML} from '../src/domain.js';
+import {fixture} from './fixtures.mjs';
+test('normaliza documento y teléfono para consulta privada',async()=>{assert.equal(await recordKey('99.999.0001','300 000 0000'),await recordKey('999990001','3000000000'));assert.notEqual(await recordKey('999990001','3000000001'),await recordKey('999990001','3000000000'));});
+test('valida pareja elegible y rechaza títulos de otro programa',()=>{const r=fixture();assert.equal(validate(r.final,r.eligible),'');assert.equal(validate({...r.final,titles:r.eligible},r.eligible),'');assert.ok(validate({...r.final,titles:['PEDAGOGÍA']},r.eligible));assert.ok(validate({...r.final,titles:[]},r.eligible));assert.ok(validate({...r.final,titles:['TRABAJO SOCIAL','TRABAJO SOCIAL']},r.eligible));});
+test('cambiar a envío exige dirección completa y destinatario',()=>{const r=fixture();assert.ok(validate({...r.final,mode:'delivery'},r.eligible));const f={...r.final,mode:'delivery',department:'Bolívar',city:'Cartagena',neighborhood:'Centro',address:'Calle 1 # 2-3',reference:'Casa con puerta azul',recipient:'PERSONA DE PRUEBA',recipientPhone:'3000000001'};assert.equal(validate(f,r.eligible),'');assert.ok(validate({...f,address:''},r.eligible));assert.ok(validate({...f,mode:'office'},r.eligible));assert.equal(validate({...f,mode:'office',office:'Oficina principal, calle 10 # 2-3'},r.eligible),'');});
+test('escapa texto de los formularios para impedir HTML activo',()=>assert.equal(escapeHTML('<script>"&'), '&lt;script&gt;&quot;&amp;'));
